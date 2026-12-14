@@ -127,3 +127,5 @@ uv run ruff check
 uv run ruff format --check .
 uv run pytest
 ```
+
+Link to [presentation](https://docs.google.com/presentation/d/1MpiIJal-dwfmKAF26jdZdabGYOylkav6Q5r7y6z6rcE/edit?usp=sharing)
