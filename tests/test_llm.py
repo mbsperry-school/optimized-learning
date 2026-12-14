@@ -13,6 +13,7 @@ URL = MODAL_URL + VLLM_URL
 BODY = {"model": "llm", "prompt": "The capital of France is", "max_tokens": 1}
 
 
+@pytest.mark.integration
 def test_send_request_returns():
     response = send_request("who is the current president of the united states?")
     assert isinstance(response.json()["choices"][0]["text"], str)
@@ -50,11 +51,13 @@ def warm_server():
     send_request("warm up")
 
 
+@pytest.mark.integration
 def test_no_key_is_rejected(warm_server):
     response = requests.post(URL, json=BODY, timeout=60)
     assert response.status_code == 401
 
 
+@pytest.mark.integration
 def test_right_key_returns_text(warm_server):
     response = send_request("The capital of France is")
     assert len(response.json()["choices"][0]["text"]) > 0

@@ -34,6 +34,7 @@ def test_transform_reads_correctly():
     )
 
 
+@pytest.mark.integration
 def test_call_api_returns_int():
     several_questions = [GOOD_QUESTION for _ in range(3)]
     answer = call_api(questions=several_questions, history_path=FAKE_DATA_PATH)
