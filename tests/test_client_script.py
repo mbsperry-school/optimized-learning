@@ -2,7 +2,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.client_script import MCP_URL, TOOL_NAME, call_api, transform_for_api
+from src.client_script import (
+    MCP_URL,
+    TOOL_NAME,
+    call_api,
+    to_candidate,
+    transform_for_api,
+)
 from src.schemas import MCQ, Question
 
 GOOD_QUESTION = Question(
@@ -42,7 +48,7 @@ def fake_mcp_client(index):
     return client_cls, client
 
 
-def test_call_api_sends_the_inputs_to_the_tool_and_returns_its_index(monkeypatch):
+def test_call_api_sends_candidates_and_history_and_returns_the_index(monkeypatch):
     monkeypatch.setenv("MODAL_ID", "key-id")
     monkeypatch.setenv("MODAL_SECRET", "key-secret")
     client_cls, client = fake_mcp_client(index=2)
@@ -59,8 +65,11 @@ def test_call_api_sends_the_inputs_to_the_tool_and_returns_its_index(monkeypatch
     client_cls.assert_called_once_with(transport_cls.return_value, timeout=300)
     tool_name, arguments = client.call_tool.call_args.args
     assert tool_name == TOOL_NAME
-    assert len(arguments["inputs"]["candidate_questions"]) == 3
-    assert len(arguments["inputs"]["history"]) > 0
+    assert set(arguments) == {"candidates", "history"}
+    assert len(arguments["candidates"]) == 3
+    with open(FAKE_DATA_PATH) as h:
+        assert len(arguments["history"]) == len(h.readlines())  # every entry, unchanged
+    assert arguments["history"][0]["status"] in ("answered", "skipped")
 
 
 def test_call_api_needs_the_modal_keys(monkeypatch):
@@ -81,3 +90,26 @@ def test_call_api_lets_a_tool_error_through(monkeypatch):
         pytest.raises(RuntimeError, match="tool failed"),
     ):
         call_api(questions=[GOOD_QUESTION], history_path=FAKE_DATA_PATH)
+
+
+def test_to_candidate_writes_the_question_like_a_log_entry():
+    candidate = to_candidate(GOOD_QUESTION)
+    assert candidate == {
+        "concept": "web apis",
+        "question": "What does HTTP stand for?",
+        "options": {
+            "a": "High Transfer Text Protocol",
+            "b": "Hyper Tool Transfer Process",
+            "c": "Host Text Transfer Protocol",
+            "d": "HyperText Transfer Protocol",
+        },
+        "key": "d",
+    }
+
+
+def test_to_candidate_needs_exactly_three_distractors():
+    too_few = Question(
+        question=MCQ(stem="q", key="k", distractors=["a", "b"]), topic="t"
+    )
+    with pytest.raises(ValueError, match="3 distractors"):
+        to_candidate(too_few)

@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 import torch
 
-from src.config import BATCH_SIZE, NO_TOKEN_ID, YES_TOKEN_ID
+from src.config import BATCH_SIZE, HISTORY_SIZE, NO_TOKEN_ID, YES_TOKEN_ID
 from src.schemas import MCQ, HistoryRecord
 from src.train import (
     StepTimer,
@@ -204,3 +204,14 @@ def test_compute_max_length_is_the_longest_prompt_plus_completion_plus_one():
 
     load.assert_called_once_with("some/model")
     assert length == 6  # 5 tokens in the longest example, plus the end token
+
+
+def test_build_examples_shows_only_the_most_recent_history_size_records():
+    records = [make_record(f"stem-{i}", True, False) for i in range(HISTORY_SIZE + 3)]
+    with patch("src.train.transform_for_api", return_value=records):
+        examples = build_examples("ignored.jsonl")
+
+    last = examples[-1]["prompt"]
+    first_in_history = len(records) - 1 - HISTORY_SIZE
+    assert f"stem-{first_in_history}<" in last  # the oldest record that still fits
+    assert f"stem-{first_in_history - 1}<" not in last  # one older is left out

@@ -12,6 +12,7 @@ from transformers import AutoTokenizer, TrainerCallback
 from src.client_script import transform_for_api
 from src.config import (
     BATCH_SIZE,
+    HISTORY_SIZE,
     NO_TOKEN_ID,
     TEST_FRAC,
     VAL_FRAC,
@@ -24,7 +25,7 @@ from src.schemas import Inputs, Question
 def build_examples(history_path):
     """Build one training example for each non-skipped history record.
 
-    The prompt holds up to the 5 records before it as history, then the
+    The prompt holds up to ``HISTORY_SIZE`` records before it as history, then the
     question. The completion is ``" Yes"`` if the user answered correctly and
     ``" No"`` if not.
 
@@ -41,7 +42,7 @@ def build_examples(history_path):
             continue
         target = Question(question=past.question, topic=past.topic)
         inputs = Inputs(
-            candidate_questions=[target], history=records[max(0, i - 5) : i]
+            candidate_questions=[target], history=records[max(0, i - HISTORY_SIZE) : i]
         )
         examples.append(
             {

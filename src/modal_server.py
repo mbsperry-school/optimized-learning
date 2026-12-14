@@ -13,6 +13,7 @@ from src.config import (
     FINAL_CONFIG,
     FINAL_SPACE,
     GPU,
+    HISTORY_SIZE,
     MODEL_DIR,
     MODEL_NAME,
     N_FOLDS,
@@ -30,7 +31,7 @@ from src.config import (
     VLLM_KEY_FILE,
     VLLM_PORT,
 )
-from src.schemas import Inputs
+from src.schemas import Candidate, Inputs, LogEntry
 
 if modal.is_local() and not Path(VLLM_KEY_FILE).exists():
     Path(VLLM_KEY_FILE).write_text(f"VLLM_API_KEY={secrets.token_urlsafe(32)}\n")
@@ -166,27 +167,41 @@ class Server:
         self.process.terminate()
 
 
-def select_hardest_question(inputs: Inputs) -> dict:
+def select_hardest_question(
+    candidates: list[Candidate], history: list[LogEntry]
+) -> dict:
     """Pick the candidate question the user is least likely to answer correctly.
 
-    Uses the user's answer history to predict, for each candidate question,
-    the chance they answer it correctly. Returns the candidate with the
-    lowest predicted chance.
+    Uses the user's most recent answered checks to predict, for each candidate
+    question, the chance they answer it correctly. Returns the candidate with
+    the lowest predicted chance. Only the ``HISTORY_SIZE`` most recent answered
+    entries count. Skipped entries and older ones are ignored, so the whole log
+    can be sent.
 
     Args:
-        inputs: The candidate questions to choose from, and the user's
-            history of past questions, answers, and confidence ratings.
+        candidates: The questions to choose from. Each has a concept, the
+            question text, the options a to d, and the letter of the key.
+        history: Entries of the user's history log, in any order, exactly as
+            the logging tool wrote them. An empty list is fine.
 
     Returns:
         A dict with "index" (position of the chosen candidate in
-        candidate_questions), "selected_by" (always "lowest"), and
-        "p_selected" (the predicted chance of a correct answer for that
-        candidate).
+        candidates), "selected_by" (always "lowest"), and "p_selected" (the
+        predicted chance of a correct answer for that candidate).
     """
     from src.llm import extract_logprobs, send_request
     from src.prompts import prompt_to_user_message
     from src.stats import select_best
 
+    if not candidates:
+        raise ValueError("send at least one candidate question")
+    answered = sorted(
+        (h for h in history if h.status == "answered"), key=lambda h: h.ts
+    )
+    inputs = Inputs(
+        candidate_questions=[c.to_question() for c in candidates],
+        history=[h.to_record() for h in answered[-HISTORY_SIZE:]],
+    )
     prompts = prompt_to_user_message(inputs)
     all_probs = []
     for p in prompts:
@@ -203,12 +218,37 @@ def select_hardest_question(inputs: Inputs) -> dict:
 
 
 def make_mcp_server():
-    """Build the MCP server with ``select_hardest_question`` as its only tool."""
+    """Build the MCP server: one tool, two resources and the instructions.
+
+    The instructions hold the question-writing skill and the rules for choosing
+    and logging questions. Some clients show only the first line of the
+    instructions, so that line says where to read the full guide. The guide and
+    the helper script that reads and writes the history log are resources.
+    """
     from fastmcp import FastMCP
 
-    mcp = FastMCP("Optimized Learning Server")
-
+    skills = Path("src/skills")
+    guide = "\n\n".join(
+        (skills / name).read_text()
+        for name in ("question_writing.md", "choose_and_log.md")
+    )
+    summary = (
+        "When you finish a piece of work, check what the user understood: "
+        "read the resource tutor://guide and follow it."
+    )
+    mcp = FastMCP("Optimized Learning Server", instructions=f"{summary}\n\n{guide}")
     mcp.tool()(select_hardest_question)
+
+    @mcp.resource("tutor://guide", mime_type="text/markdown")
+    def read_guide() -> str:
+        """How to write, choose and log a check question."""
+        return guide
+
+    @mcp.resource("tutor://history_log.py", mime_type="text/x-python")
+    def read_history_script() -> str:
+        """Helper script: prints the recent history and appends entries to the log."""
+        return (skills / "history_log.py").read_text()
+
     return mcp
 
 

@@ -11,7 +11,8 @@ import os
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
-from src.schemas import MCQ, HistoryRecord, Inputs, Question
+from src.prompts import combine_options
+from src.schemas import HistoryRecord, LogEntry, Question
 
 MCP_URL = "https://madisonbsperry--optimized-learning-web.us-east.modal.run/mcp"
 TOOL_NAME = "select_hardest_question"
@@ -30,43 +31,35 @@ def transform_for_api(history_path: str) -> list[HistoryRecord]:
         One ``HistoryRecord`` per answered row.
     """
     with open(history_path, "r") as h:
-        history = []
-        for line in h:
-            record = json.loads(line)
-            if record["status"] != "answered":
-                continue  # skipped rows have no answer
+        entries = [LogEntry.model_validate_json(line) for line in h]
+    return [entry.to_record() for entry in entries if entry.status == "answered"]
 
-            key = record["key"]
-            answer = record["answer"]
-            distractors = [
-                record["options"][option]
-                for option in record["options"]
-                if option != key
-            ]
 
-            line_history = HistoryRecord(
-                question=MCQ(
-                    stem=record["question"],
-                    key=record["options"][key],
-                    distractors=distractors,
-                ),
-                topic=record["concept"],
-                response=record["options"][answer],
-                confidence=record["confidence"],
-                correct=record["correct"],
-                skipped=False,
-                date=record["ts"],
-            )
-            history.append(line_history)
+def to_candidate(question: Question) -> dict:
+    """Write a question like a log entry, the way the tool takes candidates.
 
-    return history
+    The wrong options come first and the correct one last, as in the prompts.
+
+    Raises:
+        ValueError: The question does not have exactly 3 distractors.
+    """
+    texts = combine_options(question)
+    if len(texts) != 4:
+        raise ValueError("a question needs exactly 3 distractors")
+    return {
+        "concept": question.topic,
+        "question": question.question.stem,
+        "options": dict(zip("abcd", texts)),
+        "key": "d",
+    }
 
 
 def call_api(questions: list[Question], history_path: str) -> int:
     """Ask the MCP server which candidate question to show next.
 
-    The ``MODAL_ID`` and ``MODAL_SECRET`` environment variables are sent as
-    the proxy auth headers.
+    The entries of the history file are sent as they are. The server keeps
+    the most recent answered ones. The ``MODAL_ID`` and ``MODAL_SECRET``
+    environment variables are sent as the proxy auth headers.
 
     Args:
         questions: The candidate questions.
@@ -76,9 +69,12 @@ def call_api(questions: list[Question], history_path: str) -> int:
         The position of the chosen question in ``questions``.
     """
 
-    history = transform_for_api(history_path)
-
-    question_input = Inputs(candidate_questions=questions, history=history)
+    with open(history_path, "r") as h:
+        history = [json.loads(line) for line in h]
+    arguments = {
+        "candidates": [to_candidate(question) for question in questions],
+        "history": history,
+    }
 
     headers = {
         "Modal-Key": os.environ["MODAL_ID"],
@@ -88,9 +84,7 @@ def call_api(questions: list[Question], history_path: str) -> int:
     async def call_tool():
         transport = StreamableHttpTransport(url=MCP_URL, headers=headers)
         async with Client(transport, timeout=300) as client:
-            return await client.call_tool(
-                TOOL_NAME, {"inputs": question_input.model_dump(mode="json")}
-            )
+            return await client.call_tool(TOOL_NAME, arguments)
 
     result = asyncio.run(call_tool())
     return result.data["index"]

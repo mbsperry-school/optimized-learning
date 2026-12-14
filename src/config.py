@@ -28,6 +28,7 @@ VLLM_KEY_FILE = ".env.vllm"
 
 # training
 DATASET_PATH = "data/data.jsonl"
+HISTORY_SIZE = 5  # earlier answered checks shown in each prompt
 
 
 BATCH_SIZE = 5  # evaluation batch size

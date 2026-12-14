@@ -4,7 +4,9 @@ import json
 import os
 import sys
 import time
+from datetime import UTC, datetime
 from itertools import chain
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -45,7 +47,8 @@ from src.modal_server import (
     tune,
     web,
 )
-from src.schemas import MCQ, Inputs, Question
+from src.prompts import prompt_to_user_message
+from src.schemas import Candidate, LogEntry
 from src.train import StepTimer
 
 MIN_WEIGHTS_BYTES = (
@@ -114,20 +117,36 @@ def test_download_leaves_model_on_volume():
     assert sizes.get("model.safetensors", 0) > MIN_WEIGHTS_BYTES
 
 
-def make_question(stem):
-    return Question(question=MCQ(stem=stem, key="k", distractors=["a", "b"]), topic="t")
-
-
-def run_select_hardest_question(n_candidates, fake_probs):
-    inputs = Inputs(
-        candidate_questions=[make_question(f"q{i}") for i in range(n_candidates)],
-        history=[],
+def make_candidate(stem):
+    return Candidate(
+        concept="t",
+        question=stem,
+        options={"a": "k", "b": "x", "c": "y", "d": "z"},
+        key="a",
     )
+
+
+def make_entry(day, status="answered"):
+    answered = status == "answered"
+    return LogEntry(
+        concept="t",
+        question=f"entry{day:02d}",
+        options={"a": "k", "b": "x", "c": "y", "d": "z"},
+        key="a",
+        status=status,
+        answer="b" if answered else None,
+        confidence=3 if answered else None,
+        ts=datetime(2026, 1, day, 12, tzinfo=UTC),
+    )
+
+
+def run_select_hardest_question(n_candidates, fake_probs, history=()):
+    candidates = [make_candidate(f"q{i}") for i in range(n_candidates)]
     with (
         patch("src.llm.send_request") as send,
         patch("src.llm.extract_logprobs", side_effect=fake_probs),
     ):
-        return select_hardest_question(inputs), send
+        return select_hardest_question(candidates, list(history)), send
 
 
 def test_picks_candidate_least_likely_correct():
@@ -163,8 +182,35 @@ def test_missing_yes_no_raises():
 
 
 def test_no_candidates_raises():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at least one candidate"):
         run_select_hardest_question(0, [])
+
+
+def test_only_the_five_newest_answered_entries_reach_the_prompt():
+    entries = [make_entry(day) for day in (7, 2, 5, 1, 8, 3, 6, 4)]  # out of order
+    entries.append(make_entry(9, status="skipped"))  # the newest, but skipped
+    with patch(
+        "src.prompts.prompt_to_user_message", wraps=prompt_to_user_message
+    ) as build:
+        run_select_hardest_question(1, [{"Yes": -1.0, "No": -1.0}], history=entries)
+
+    history = build.call_args.args[0].history
+    assert [r.question.stem for r in history] == [f"entry{d:02d}" for d in range(4, 9)]
+    assert history[0].response == "x"  # the text of the chosen option b
+    assert history[0].question.key == "k"  # the text of the key a
+    assert history[0].correct is False
+    assert history[0].confidence == 3
+
+
+def test_history_can_be_empty_or_short():
+    probs = [{"Yes": -1.0, "No": -1.0}]
+    result, _ = run_select_hardest_question(1, probs, history=[])
+    assert result["index"] == 0
+    with patch(
+        "src.prompts.prompt_to_user_message", wraps=prompt_to_user_message
+    ) as build:
+        run_select_hardest_question(1, probs, history=[make_entry(1), make_entry(2)])
+    assert len(build.call_args.args[0].history) == 2
 
 
 def test_importing_the_module_creates_the_vllm_key_file_once(tmp_path, monkeypatch):
@@ -240,9 +286,10 @@ def test_server_stop_terminates_the_vllm_process():
 
 
 def test_mcp_server_lists_the_tool_and_returns_the_least_likely_correct_candidate():
-    inputs = Inputs(
-        candidate_questions=[make_question(f"q{i}") for i in range(3)], history=[]
-    )
+    arguments = {
+        "candidates": [make_candidate(f"q{i}").model_dump() for i in range(3)],
+        "history": [make_entry(1).model_dump(mode="json")],  # as it travels as JSON
+    }
     probs = [
         {"Yes": -1.0, "No": -1.0},
         {"Yes": -2.0, "No": -0.2},  # least likely correct
@@ -252,9 +299,7 @@ def test_mcp_server_lists_the_tool_and_returns_the_least_likely_correct_candidat
     async def ask_the_server():
         async with Client(make_mcp_server()) as client:
             tools = await client.list_tools()
-            result = await client.call_tool(
-                "select_hardest_question", {"inputs": inputs.model_dump(mode="json")}
-            )
+            result = await client.call_tool("select_hardest_question", arguments)
         return tools, result
 
     with (
@@ -608,3 +653,36 @@ def test_final_trains_each_seed_and_scores_the_untrained_baseline(tmp_path, caps
     printed = capsys.readouterr().out
     assert "baseline predictions:" in printed
     assert printed.count("trained seed") == len(SEEDS)
+
+
+def test_mcp_server_sends_the_skill_and_the_logging_rules_to_clients():
+    async def read_instructions():
+        async with Client(make_mcp_server()) as client:
+            return client.instructions
+
+    instructions = asyncio.run(read_instructions())
+
+    first_line = instructions.splitlines()[0]  # the only line some clients show
+    assert "tutor://guide" in first_line
+    assert Path("src/skills/question_writing.md").read_text() in instructions
+    assert "select_hardest_question" in instructions
+    for field in ("status", "concept", "kind", "question", "options", "key", "answer"):
+        assert f"`{field}`" in instructions
+    for field in ("selected_by", "p_selected"):  # logged as the tool returned them
+        assert f"`{field}`" in instructions
+
+
+def test_mcp_server_serves_the_guide_and_the_helper_script_as_resources():
+    async def read_resources():
+        async with Client(make_mcp_server()) as client:
+            listed = {str(r.uri) for r in await client.list_resources()}
+            guide = (await client.read_resource("tutor://guide"))[0].text
+            script = (await client.read_resource("tutor://history_log.py"))[0].text
+            return listed, guide, script, client.instructions
+
+    listed, guide, script, instructions = asyncio.run(read_resources())
+
+    assert listed == {"tutor://guide", "tutor://history_log.py"}
+    assert guide in instructions  # the guide is also the body of the instructions
+    assert "tutor://history_log.py" in guide  # the guide names the script resource
+    assert script == Path("src/skills/history_log.py").read_text()

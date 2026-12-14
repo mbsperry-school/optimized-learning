@@ -3,7 +3,7 @@ Training
 
 The model is ``MODEL_NAME`` from :mod:`src.config`, fine-tuned with LoRA on the
 learner's history. Each training example is one answered question. Its prompt
-holds up to the 5 records before it, and its completion is ``" Yes"`` or
+holds up to ``HISTORY_SIZE`` records before it, and its completion is ``" Yes"`` or
 ``" No"`` for whether the learner answered correctly.
 
 Splits
