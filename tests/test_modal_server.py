@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import importlib
 import json
@@ -686,3 +687,25 @@ def test_mcp_server_serves_the_guide_and_the_helper_script_as_resources():
     assert guide in instructions  # the guide is also the body of the instructions
     assert "tutor://history_log.py" in guide  # the guide names the script resource
     assert script == Path("src/skills/history_log.py").read_text()
+
+
+def test_every_modal_image_installs_pydantic():
+    # modal_server.py imports src.schemas at the top, and every container imports
+    # the module, so a container without pydantic fails at startup
+    tree = ast.parse(Path("src/modal_server.py").read_text())
+    images = {}
+    for node in tree.body:
+        target = node.targets[0] if isinstance(node, ast.Assign) else None
+        if isinstance(target, ast.Name) and target.id.endswith("_image"):
+            strings = [
+                c.value for c in ast.walk(node.value) if isinstance(c, ast.Constant)
+            ]
+            images[target.id] = any(str(s).startswith("pydantic") for s in strings)
+
+    assert set(images) == {
+        "download_image",
+        "inference_image",
+        "training_image",
+        "mcp_image",
+    }
+    assert [name for name, has in images.items() if not has] == []

@@ -43,7 +43,7 @@ runs_volume = modal.Volume.from_name("runs", create_if_missing=True)
 
 download_image = (
     modal.Image.debian_slim()
-    .uv_pip_install("huggingface_hub")
+    .uv_pip_install("huggingface_hub", "pydantic")  # this module imports src.schemas
     .env({"HF_XET_HIGH_PERFORMANCE": "1"})  # enable fast data transfer
     .add_local_dir("src", remote_path="/root/src")
 )
